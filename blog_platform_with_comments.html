@@ -1,0 +1,611 @@
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--ink:#0b0b0b;--ink2:#52514e;--ink3:#898781;--surf0:#f5f4f0;--surf1:#fcfcfb;--surf2:#ffffff;--bd:rgba(11,11,11,0.10);--bd2:rgba(11,11,11,0.18);--acc:#2a78d6;--acc-bg:#e6f1fb;--acc-t:#0c447c;--danger:#d03b3b;--danger-bg:#fcebeb;--success:#0ca30c;--success-bg:#eaf3de;--warn-bg:#faeeda;--warn-t:#633806;--r:8px;--mono:var(--font-mono,monospace)}
+body{font-family:var(--font-sans,system-ui,sans-serif);background:var(--surf0);color:var(--ink);font-size:15px;line-height:1.5;min-height:100vh}
+</style>
+
+<h2 class="sr-only">Blog Platform — interactive demo with authentication, posts, and comments</h2>
+
+<div id="app"></div>
+
+<script>
+const DB = {
+  users:[
+    {id:1,name:"Alice Moreno",username:"alice",email:"alice@example.com",pw:"pass123",role:"admin",bio:"Editor and tech writer.",avatar:"AM",joined:"Jan 2024"},
+    {id:2,name:"Ben Okafor",username:"ben",email:"ben@example.com",pw:"pass123",role:"user",bio:"Hobbyist blogger.",avatar:"BO",joined:"Mar 2024"},
+    {id:3,name:"Clara Singh",username:"clara",email:"clara@example.com",pw:"pass123",role:"user",bio:"Writes about design.",avatar:"CS",joined:"Apr 2024"}
+  ],
+  posts:[
+    {id:1,title:"Getting started with REST APIs",slug:"rest-apis",category:"Tech",body:"REST APIs use HTTP methods like GET, POST, PUT, and DELETE to create, read, update, and delete resources. They're stateless, meaning each request carries everything the server needs to fulfill it.\n\nA well-designed REST API uses meaningful URLs (/users/42 rather than /getUser?id=42), returns standard HTTP status codes, and represents resources in a consistent format like JSON.\n\nAuthentication is typically handled via JWT tokens or API keys passed in request headers. Rate limiting and versioning are important for production APIs.",authorId:1,date:"2024-05-10",cat:"Technology",likes:[2,3],published:true},
+    {id:2,title:"Why whitespace is a design tool",slug:"whitespace",category:"Design",body:"Whitespace — also called negative space — is the empty area between and around elements. Designers who treat it as \"wasted space\" miss its most important job: creating visual hierarchy and guiding the eye.\n\nGenerous padding around text improves readability. Breathing room between sections signals groupings. A headline with space above it feels more important than one crammed next to other content.\n\nThe best interfaces use whitespace intentionally, not accidentally. Start by removing half your padding, notice what breaks, then put it back.",authorId:3,date:"2024-06-02",cat:"Design",likes:[1],published:true},
+    {id:3,title:"The case for boring technology",slug:"boring-tech",category:"Engineering",body:"Every exciting new framework, database, or language adds risk. Teams get excited, adopt early, hit the sharp edges, and spend months stabilizing instead of shipping features.\n\nBoring technology — PostgreSQL, plain HTTP, server-side rendering — is boring because it works. It has years of documentation, battle-tested performance, and a generation of engineers who know how to debug it at 2am.\n\nChoose new technology deliberately, not because it's new. Your users don't care what's in your stack.",authorId:1,date:"2024-06-18",cat:"Engineering",likes:[2],published:true},
+    {id:4,title:"Draft: thoughts on focus mode",slug:"focus-mode-draft",category:"Productivity",body:"This is an unfinished draft about reducing distractions while writing. More to come.",authorId:2,date:"2024-07-01",cat:"Productivity",likes:[],published:false}
+  ],
+  comments:[
+    {id:1,postId:1,authorId:2,body:"Great overview! One thing I'd add: HTTP verbs aren't just convention — some proxies and browsers behave differently depending on the method.",date:"2024-05-11"},
+    {id:2,postId:1,authorId:3,body:"This clicked for me after trying to explain APIs to a non-technical colleague. The stateless part is the hardest to get across.",date:"2024-05-12"},
+    {id:3,postId:1,authorId:1,body:"Good points both. I'll add a section on caching headers — they tie into statelessness in an interesting way.",date:"2024-05-13"},
+    {id:4,postId:2,authorId:2,body:"The \"remove half your padding\" exercise is something I now do with every UI I review. Instantly shows what's tight.",date:"2024-06-03"},
+    {id:5,postId:3,authorId:3,body:"PostgreSQL recommendation is well earned. We migrated from MongoDB last year and the query flexibility is night and day.",date:"2024-06-20"},
+    {id:6,postId:3,authorId:2,body:"Agreed. Though I'd say the exception is when boring tech has a real ceiling — some workloads genuinely need something newer.",date:"2024-06-21"}
+  ],
+  nextPid:5,
+  nextCid:7
+};
+
+let state={
+  user:null,
+  view:"home",
+  postId:null,
+  editId:null,
+  toast:null,
+  toastTimer:null,
+  authTab:"login",
+  regData:{},
+  loginData:{},
+  formData:{title:"",cat:"Technology",body:""},
+  formErrors:{},
+  commentDraft:"",
+  searchQ:"",
+  filterCat:"All",
+  editComment:null,
+  editCommentBody:""
+};
+
+const CATS=["Technology","Design","Engineering","Productivity","Science","Culture"];
+const avatar=(u,sz=32)=>`<div style="width:${sz}px;height:${sz}px;border-radius:50%;background:var(--acc-bg);color:var(--acc-t);display:flex;align-items:center;justify-content:center;font-size:${Math.round(sz*0.38)}px;font-weight:500;flex-shrink:0">${u.avatar}</div>`;
+const userById=id=>DB.users.find(u=>u.id===id);
+const postById=id=>DB.posts.find(p=>p.id===id);
+const timeAgo=d=>{const diff=Math.floor((Date.now()-new Date(d))/86400000);return diff===0?"Today":diff===1?"Yesterday":diff<30?diff+"d ago":d};
+const toast=(msg,type="info")=>{
+  clearTimeout(state.toastTimer);
+  state.toast={msg,type};
+  render();
+  state.toastTimer=setTimeout(()=>{state.toast=null;render();},3200);
+};
+const nav=(view,extra={})=>{Object.assign(state,{view,...extra,commentDraft:"",editComment:null,searchQ:"",filterCat:"All"});render();window.scrollTo(0,0)};
+const set=(k,v)=>{state[k]=v;render()};
+
+function doLogin(){
+  const {email,pw}=state.loginData;
+  if(!email||!pw){state.formErrors={login:"Fill in both fields"};render();return}
+  const u=DB.users.find(u=>u.email.toLowerCase()===email.toLowerCase()&&u.pw===pw);
+  if(!u){state.formErrors={login:"Email or password is incorrect"};render();return}
+  state.user=u;state.formErrors={};state.loginData={};
+  toast(`Welcome back, ${u.name.split(" ")[0]}!`,"success");
+  nav("home");
+}
+function doRegister(){
+  const {name,email,pw,pw2}=state.regData;
+  const errs={};
+  if(!name||name.trim().length<2) errs.name="Enter your full name (2+ characters)";
+  if(!email||!/\S+@\S+\.\S+/.test(email)) errs.email="Enter a valid email address";
+  if(!pw||pw.length<6) errs.pw="Password must be at least 6 characters";
+  if(pw!==pw2) errs.pw2="Passwords don't match";
+  if(DB.users.find(u=>u.email.toLowerCase()===email?.toLowerCase())) errs.email="An account with that email already exists";
+  state.formErrors=errs;
+  if(Object.keys(errs).length){render();return}
+  const newU={id:DB.users.length+1,name:name.trim(),username:email.split("@")[0],email,pw,role:"user",bio:"",avatar:name.trim().split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase(),joined:new Date().toLocaleDateString("en-US",{month:"short",year:"numeric"})};
+  DB.users.push(newU);
+  state.user=newU;state.formErrors={};state.regData={};
+  toast("Account created — welcome!","success");
+  nav("home");
+}
+function doCreatePost(publish){
+  const {title,cat,body}=state.formData;
+  const errs={};
+  if(!title.trim()||title.trim().length<5) errs.title="Title must be at least 5 characters";
+  if(!body.trim()||body.trim().length<30) errs.body="Post body must be at least 30 characters";
+  state.formErrors=errs;
+  if(Object.keys(errs).length){render();return}
+  const slug=title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/(^-|-$)/g,"");
+  const p={id:DB.nextPid++,title:title.trim(),slug,cat,body:body.trim(),authorId:state.user.id,date:new Date().toISOString().split("T")[0],likes:[],published:publish};
+  DB.posts.unshift(p);
+  state.formData={title:"",cat:"Technology",body:""};
+  toast(publish?"Post published!":"Draft saved","success");
+  nav("post",{postId:p.id});
+}
+function doEditPost(publish){
+  const p=postById(state.editId);
+  const {title,cat,body}=state.formData;
+  const errs={};
+  if(!title.trim()||title.trim().length<5) errs.title="Title must be at least 5 characters";
+  if(!body.trim()||body.trim().length<30) errs.body="Post body must be at least 30 characters";
+  state.formErrors=errs;
+  if(Object.keys(errs).length){render();return}
+  p.title=title.trim();p.cat=cat;p.body=body.trim();p.published=publish;
+  toast("Post updated","success");
+  nav("post",{postId:p.id,editId:null});
+}
+function deletePost(id){
+  const idx=DB.posts.findIndex(p=>p.id===id);
+  if(idx>-1) DB.posts.splice(idx,1);
+  DB.comments=DB.comments.filter(c=>c.postId!==id);
+  toast("Post deleted","info");
+  nav("home");
+}
+function toggleLike(postId){
+  if(!state.user){toast("Sign in to like posts","info");return}
+  const p=postById(postId);
+  const i=p.likes.indexOf(state.user.id);
+  if(i>-1) p.likes.splice(i,1); else p.likes.push(state.user.id);
+  render();
+}
+function doComment(postId){
+  if(!state.commentDraft.trim()){toast("Write something first","info");return}
+  DB.comments.push({id:DB.nextCid++,postId,authorId:state.user.id,body:state.commentDraft.trim(),date:new Date().toISOString().split("T")[0]});
+  state.commentDraft="";
+  toast("Comment posted","success");
+  render();
+}
+function deleteComment(cid){
+  const idx=DB.comments.findIndex(c=>c.id===cid);
+  if(idx>-1) DB.comments.splice(idx,1);
+  toast("Comment removed","info");
+  render();
+}
+function saveEditComment(){
+  const c=DB.comments.find(c=>c.id===state.editComment);
+  if(c) c.body=state.editCommentBody.trim();
+  state.editComment=null;state.editCommentBody="";
+  toast("Comment updated","success");
+  render();
+}
+function logout(){state.user=null;toast("Signed out","info");nav("home")}
+
+// ── STYLES ──────────────────────────────────────────────────────────────────
+const css=`
+<style>
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font-sans,system-ui,sans-serif);background:var(--surf0);color:var(--ink);min-height:100vh}
+
+.topbar{background:var(--surf2);border-bottom:.5px solid var(--bd2);padding:0 24px;height:52px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:50}
+.brand{font-weight:500;font-size:17px;color:var(--ink);cursor:pointer;letter-spacing:-.3px}
+.brand span{color:var(--acc)}
+.topnav{display:flex;gap:2px;margin-left:4px}
+.tnav{background:none;border:none;padding:6px 10px;border-radius:var(--r);cursor:pointer;font-size:14px;color:var(--ink2);font-family:inherit}
+.tnav:hover{background:var(--surf0);color:var(--ink)}
+.tnav.active{color:var(--acc);background:var(--acc-bg)}
+.spacer{flex:1}
+.searchbox{display:flex;align-items:center;gap:6px;background:var(--surf0);border:.5px solid var(--bd);border-radius:var(--r);padding:5px 10px}
+.searchbox input{border:none;background:none;outline:none;font-size:13px;color:var(--ink);width:160px;font-family:inherit}
+.searchbox input::placeholder{color:var(--ink3)}
+.avbtn{width:32px;height:32px;border-radius:50%;background:var(--acc-bg);color:var(--acc-t);border:none;cursor:pointer;font-size:12px;font-weight:500;font-family:inherit}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:var(--r);border:.5px solid var(--bd2);background:var(--surf2);color:var(--ink);font-size:13px;cursor:pointer;font-family:inherit;font-weight:400;transition:background .12s}
+.btn:hover{background:var(--surf0)}
+.btn.primary{background:var(--acc);color:#fff;border-color:var(--acc)}
+.btn.primary:hover{background:#1e68c4}
+.btn.danger{background:var(--danger-bg);color:var(--danger);border-color:rgba(208,59,59,.25)}
+.btn.danger:hover{background:#f7c1c1}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.ghost:hover{background:var(--surf0)}
+.btn.sm{padding:4px 10px;font-size:12px}
+
+.page{max-width:860px;margin:0 auto;padding:28px 20px}
+.page.wide{max-width:1060px}
+
+.hero{background:var(--surf2);border-bottom:.5px solid var(--bd);padding:36px 24px;text-align:center}
+.hero h1{font-size:26px;font-weight:500;margin-bottom:8px;letter-spacing:-.4px}
+.hero p{color:var(--ink2);font-size:15px;max-width:500px;margin:0 auto 20px}
+
+.card{background:var(--surf2);border:.5px solid var(--bd);border-radius:12px;overflow:hidden}
+.post-card{background:var(--surf2);border:.5px solid var(--bd);border-radius:12px;padding:20px;transition:border-color .15s;cursor:pointer}
+.post-card:hover{border-color:var(--bd2)}
+.post-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:20px}
+.pc-cat{display:inline-block;font-size:11px;padding:2px 8px;border-radius:4px;background:var(--acc-bg);color:var(--acc-t);margin-bottom:8px;font-weight:500}
+.pc-title{font-size:16px;font-weight:500;line-height:1.35;margin-bottom:6px;letter-spacing:-.2px}
+.pc-excerpt{font-size:13px;color:var(--ink2);line-height:1.55;margin-bottom:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pc-meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink3)}
+.pc-av{width:22px;height:22px;border-radius:50%;background:var(--acc-bg);color:var(--acc-t);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:500;flex-shrink:0}
+.like-btn{display:flex;align-items:center;gap:4px;background:none;border:none;cursor:pointer;font-size:12px;color:var(--ink3);font-family:inherit;padding:0;margin-left:auto}
+.like-btn.liked{color:var(--danger)}
+.like-btn:hover{color:var(--danger)}
+
+.post-detail{max-width:680px}
+.pd-cat{display:inline-block;font-size:12px;padding:3px 10px;border-radius:4px;background:var(--acc-bg);color:var(--acc-t);margin-bottom:12px;font-weight:500}
+.pd-title{font-size:24px;font-weight:500;line-height:1.25;letter-spacing:-.4px;margin-bottom:14px}
+.pd-meta{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink2);margin-bottom:24px;padding-bottom:20px;border-bottom:.5px solid var(--bd)}
+.pd-body{font-size:15px;line-height:1.75;color:var(--ink);white-space:pre-wrap;margin-bottom:28px}
+.pd-actions{display:flex;gap:8px;padding:16px 0;border-top:.5px solid var(--bd);border-bottom:.5px solid var(--bd);margin-bottom:28px}
+
+.section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.section-title{font-size:15px;font-weight:500}
+
+.comment-block{display:flex;gap:10px;padding:14px 0;border-bottom:.5px solid var(--bd)}
+.comment-block:last-child{border-bottom:none}
+.cb-body{flex:1;min-width:0}
+.cb-top{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+.cb-author{font-size:13px;font-weight:500}
+.cb-date{font-size:12px;color:var(--ink3)}
+.cb-text{font-size:14px;line-height:1.6;color:var(--ink)}
+.cb-actions{display:flex;gap:6px;margin-top:6px}
+
+.comment-form{margin-top:16px}
+.cf-row{display:flex;gap:8px;align-items:flex-start}
+textarea{width:100%;border:.5px solid var(--bd2);border-radius:var(--r);padding:8px 10px;font-size:14px;font-family:inherit;color:var(--ink);background:var(--surf2);resize:vertical;min-height:70px;outline:none;line-height:1.55}
+textarea:focus{border-color:var(--acc);box-shadow:0 0 0 2px rgba(42,120,214,.15)}
+
+.auth-wrap{min-height:calc(100vh - 52px);display:flex;align-items:center;justify-content:center;padding:24px}
+.auth-card{background:var(--surf2);border:.5px solid var(--bd);border-radius:12px;padding:28px;width:100%;max-width:380px}
+.auth-title{font-size:19px;font-weight:500;margin-bottom:6px;letter-spacing:-.3px}
+.auth-sub{font-size:13px;color:var(--ink2);margin-bottom:22px}
+.tab-row{display:flex;gap:0;border-bottom:.5px solid var(--bd);margin-bottom:20px}
+.tabbt{background:none;border:none;padding:8px 14px;font-size:14px;cursor:pointer;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px;font-family:inherit}
+.tabbt.active{color:var(--acc);border-bottom-color:var(--acc)}
+
+.fg{margin-bottom:14px}
+.fl{display:block;font-size:13px;color:var(--ink2);margin-bottom:5px;font-weight:400}
+input[type=text],input[type=email],input[type=password]{width:100%;border:.5px solid var(--bd2);border-radius:var(--r);padding:8px 10px;font-size:14px;font-family:inherit;color:var(--ink);background:var(--surf2);outline:none}
+input:focus{border-color:var(--acc);box-shadow:0 0 0 2px rgba(42,120,214,.15)}
+select{width:100%;border:.5px solid var(--bd2);border-radius:var(--r);padding:8px 10px;font-size:14px;font-family:inherit;color:var(--ink);background:var(--surf2);outline:none;cursor:pointer}
+select:focus{border-color:var(--acc)}
+.ferr{font-size:12px;color:var(--danger);margin-top:4px}
+.form-err-box{background:var(--danger-bg);border:.5px solid rgba(208,59,59,.3);border-radius:var(--r);padding:8px 12px;font-size:13px;color:var(--danger);margin-bottom:14px}
+
+.editor-wrap{margin-top:4px}
+.editor-tb{display:flex;gap:4px;padding:6px 8px;background:var(--surf0);border:.5px solid var(--bd2);border-bottom:none;border-radius:var(--r) var(--r) 0 0}
+.tbbtn{background:none;border:.5px solid var(--bd);border-radius:4px;padding:3px 7px;font-size:12px;cursor:pointer;color:var(--ink2);font-family:var(--mono)}
+.tbbtn:hover{background:var(--surf2)}
+.editor-wrap textarea{border-radius:0 0 var(--r) var(--r);min-height:200px}
+
+.filter-bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:20px}
+.fc{background:none;border:.5px solid var(--bd);border-radius:20px;padding:4px 12px;font-size:12px;cursor:pointer;color:var(--ink2);font-family:inherit;transition:all .12s}
+.fc:hover{border-color:var(--bd2);color:var(--ink)}
+.fc.active{background:var(--acc);border-color:var(--acc);color:#fff}
+
+.sidebar-layout{display:grid;grid-template-columns:1fr 220px;gap:24px;margin-top:24px}
+.sidebar-card{background:var(--surf2);border:.5px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+.sc-title{font-size:12px;font-weight:500;color:var(--ink3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px}
+
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:4px;font-weight:500}
+.badge.pub{background:var(--success-bg);color:#0a5c0a}
+.badge.draft{background:var(--warn-bg);color:var(--warn-t)}
+
+.profile-header{display:flex;align-items:center;gap:16px;background:var(--surf2);border:.5px solid var(--bd);border-radius:12px;padding:20px;margin-bottom:20px}
+.ph-name{font-size:18px;font-weight:500;letter-spacing:-.3px}
+.ph-meta{font-size:13px;color:var(--ink2);margin-top:2px}
+
+.stat-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:20px}
+.stat-tile{background:var(--surf1);border-radius:var(--r);padding:14px;text-align:center}
+.st-val{font-size:22px;font-weight:500;line-height:1}
+.st-label{font-size:12px;color:var(--ink2);margin-top:4px}
+
+.empty{text-align:center;padding:40px 20px;color:var(--ink2)}
+.empty i{font-size:32px;margin-bottom:10px;display:block;color:var(--ink3)}
+
+.toast{position:fixed;bottom:20px;right:20px;padding:10px 16px;border-radius:var(--r);font-size:13px;z-index:999;max-width:280px;border:.5px solid var(--bd2);box-shadow:0 2px 12px rgba(0,0,0,.10);animation:toastin .2s ease}
+.toast.success{background:var(--success-bg);color:#0a5c0a;border-color:rgba(12,163,12,.25)}
+.toast.info{background:var(--surf2);color:var(--ink2)}
+.toast.error{background:var(--danger-bg);color:var(--danger);border-color:rgba(208,59,59,.25)}
+@keyframes toastin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+.back-btn{display:inline-flex;align-items:center;gap:6px;background:none;border:none;cursor:pointer;font-size:13px;color:var(--ink2);font-family:inherit;padding:0;margin-bottom:20px}
+.back-btn:hover{color:var(--ink)}
+.draft-notice{background:var(--warn-bg);border:.5px solid rgba(186,117,23,.3);border-radius:var(--r);padding:8px 12px;font-size:13px;color:var(--warn-t);margin-bottom:16px}
+@media(max-width:600px){.sidebar-layout{grid-template-columns:1fr}.topnav{display:none}}
+</style>`;
+
+// ── COMPONENTS ───────────────────────────────────────────────────────────────
+function renderTopbar(){
+  const u=state.user;
+  return `<div class="topbar">
+    <div class="brand" onclick="nav('home')">Ink<span>blog</span></div>
+    <div class="topnav">
+      <button class="tnav ${state.view==='home'?'active':''}" onclick="nav('home')">Home</button>
+      ${u?`<button class="tnav ${state.view==='new'?'active':''}" onclick="nav('new');state.formData={title:'',cat:'Technology',body:''};state.formErrors={};render()">Write</button>`:''}
+      ${u?`<button class="tnav ${state.view==='profile'?'active':''}" onclick="nav('profile')">Profile</button>`:''}
+    </div>
+    <div class="spacer"></div>
+    <div class="searchbox">
+      <i class="ti ti-search" style="font-size:14px;color:var(--ink3)" aria-hidden="true"></i>
+      <input type="text" placeholder="Search posts…" value="${state.searchQ}" oninput="state.searchQ=this.value;state.view='home';render()">
+    </div>
+    ${u?`<button class="avbtn" onclick="nav('profile')" title="${u.name}">${u.avatar}</button>
+         <button class="btn sm ghost" onclick="logout()"><i class="ti ti-logout" aria-hidden="true"></i> Sign out</button>`
+      :`<button class="btn sm" onclick="state.authTab='login';nav('auth')">Sign in</button>
+        <button class="btn sm primary" onclick="state.authTab='register';nav('auth')">Create account</button>`}
+  </div>`;
+}
+
+function renderHome(){
+  let posts=DB.posts.filter(p=>p.published);
+  if(state.searchQ) posts=posts.filter(p=>p.title.toLowerCase().includes(state.searchQ.toLowerCase())||p.body.toLowerCase().includes(state.searchQ.toLowerCase())||p.cat.toLowerCase().includes(state.searchQ.toLowerCase()));
+  if(state.filterCat&&state.filterCat!=="All") posts=posts.filter(p=>p.cat===state.filterCat);
+  const cats=["All",...CATS];
+  const u=state.user;
+  return `
+  ${!state.searchQ?`<div class="hero">
+    <h1>Ideas worth reading</h1>
+    <p>A community blog where writers share what they know. Sign in to publish your own posts and join the conversation.</p>
+    ${!u?`<button class="btn primary" onclick="state.authTab='register';nav('auth')">Start writing free</button>`:''}
+  </div>`:''}
+  <div class="page">
+    ${state.searchQ?`<div style="margin-bottom:16px;color:var(--ink2);font-size:14px"><strong style="color:var(--ink)">${posts.length}</strong> result${posts.length!==1?'s':''} for "<em>${state.searchQ}</em>" &nbsp;<button class="btn sm ghost" onclick="state.searchQ='';render()">Clear</button></div>`:''}
+    <div class="filter-bar">
+      ${cats.map(c=>`<button class="fc ${state.filterCat===c?'active':''}" onclick="state.filterCat='${c}';render()">${c}</button>`).join('')}
+    </div>
+    ${posts.length===0?`<div class="empty"><i class="ti ti-file-off" aria-hidden="true"></i>${state.searchQ?'No posts match your search.':'No posts in this category yet.'}</div>`:''}
+    <div class="post-grid">
+      ${posts.map(p=>{
+        const au=userById(p.authorId);
+        const liked=u&&p.likes.includes(u.id);
+        const ccount=DB.comments.filter(c=>c.postId===p.id).length;
+        return `<div class="post-card" onclick="nav('post',{postId:${p.id}})">
+          <div class="pc-cat">${p.cat}</div>
+          <div class="pc-title">${p.title}</div>
+          <div class="pc-excerpt">${p.body.slice(0,110)}…</div>
+          <div class="pc-meta">
+            <div class="pc-av">${au?.avatar||'?'}</div>
+            ${au?.name||'Unknown'} &middot; ${timeAgo(p.date)}
+            <button class="like-btn ${liked?'liked':''}" onclick="event.stopPropagation();toggleLike(${p.id})">
+              <i class="ti ti-heart${liked?'-filled':''}" aria-hidden="true"></i> ${p.likes.length}
+            </button>
+            <span style="margin-left:2px;display:flex;align-items:center;gap:3px"><i class="ti ti-message-circle" style="font-size:12px" aria-hidden="true"></i> ${ccount}</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  </div>`;
+}
+
+function renderPost(){
+  const p=postById(state.postId);
+  if(!p) return `<div class="page"><div class="empty">Post not found.</div></div>`;
+  const au=userById(p.authorId);
+  const u=state.user;
+  const liked=u&&p.likes.includes(u.id);
+  const comments=DB.comments.filter(c=>c.postId===p.id);
+  const canEdit=u&&(u.id===p.authorId||u.role==='admin');
+  return `<div class="page">
+    <button class="back-btn" onclick="nav('home')"><i class="ti ti-arrow-left" aria-hidden="true"></i> Back</button>
+    ${!p.published?`<div class="draft-notice"><i class="ti ti-pencil" aria-hidden="true"></i> This is an unpublished draft — only you can see it.</div>`:''}
+    <div class="sidebar-layout">
+      <div class="post-detail">
+        <div class="pd-cat">${p.cat}</div>
+        <h1 class="pd-title">${p.title}</h1>
+        <div class="pd-meta">
+          ${avatar(au,30)}
+          <div>
+            <div style="font-weight:500;font-size:13px">${au?.name||'Unknown'}</div>
+            <div style="font-size:12px;color:var(--ink3)">${p.date}</div>
+          </div>
+          <span class="badge ${p.published?'pub':'draft'}" style="margin-left:auto">${p.published?'Published':'Draft'}</span>
+        </div>
+        <div class="pd-body">${p.body}</div>
+        <div class="pd-actions">
+          <button class="btn ${liked?'danger':''}" onclick="toggleLike(${p.id})">
+            <i class="ti ti-heart${liked?'-filled':''}" aria-hidden="true"></i> ${liked?'Liked':'Like'} · ${p.likes.length}
+          </button>
+          ${canEdit?`<button class="btn" onclick="state.editId=${p.id};state.formData={title:'${p.title.replace(/'/g,"\\'")}',cat:'${p.cat}',body:\`${p.body.replace(/`/g,'\\`')}\`};state.formErrors={};nav('edit')"><i class="ti ti-edit" aria-hidden="true"></i> Edit</button>`:''}
+          ${canEdit?`<button class="btn danger" onclick="if(confirm('Delete this post?'))deletePost(${p.id})"><i class="ti ti-trash" aria-hidden="true"></i> Delete</button>`:''}
+        </div>
+
+        <div class="section-head">
+          <div class="section-title"><i class="ti ti-message-circle" aria-hidden="true"></i> ${comments.length} comment${comments.length!==1?'s':''}</div>
+        </div>
+        <div>
+          ${comments.length===0?`<div style="padding:20px 0;color:var(--ink2);font-size:14px;text-align:center">No comments yet — start the conversation.</div>`:''}
+          ${comments.map(c=>{
+            const cu=userById(c.authorId);
+            const canEditC=u&&(u.id===c.authorId||u.role==='admin');
+            const isEditing=state.editComment===c.id;
+            return `<div class="comment-block">
+              ${avatar(cu,28)}
+              <div class="cb-body">
+                <div class="cb-top">
+                  <span class="cb-author">${cu?.name||'Unknown'}</span>
+                  <span class="cb-date">${timeAgo(c.date)}</span>
+                </div>
+                ${isEditing?`<textarea style="margin-top:4px" onchange="state.editCommentBody=this.value">${c.body}</textarea>
+                  <div class="cb-actions">
+                    <button class="btn sm primary" onclick="saveEditComment()">Save</button>
+                    <button class="btn sm ghost" onclick="state.editComment=null;render()">Cancel</button>
+                  </div>`
+                :`<div class="cb-text">${c.body}</div>
+                  ${canEditC?`<div class="cb-actions">
+                    <button class="btn sm ghost" onclick="state.editComment=${c.id};state.editCommentBody='${c.body.replace(/'/g,"\\'")}';render()"><i class="ti ti-edit" aria-hidden="true"></i> Edit</button>
+                    <button class="btn sm ghost" style="color:var(--danger)" onclick="if(confirm('Delete comment?'))deleteComment(${c.id})"><i class="ti ti-trash" aria-hidden="true"></i></button>
+                  </div>`:''}
+                `}
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+
+        ${u?`<div class="comment-form" style="margin-top:20px">
+          <div class="cf-row">
+            ${avatar(u,28)}
+            <div style="flex:1">
+              <textarea placeholder="Share your thoughts…" oninput="state.commentDraft=this.value">${state.commentDraft}</textarea>
+              <div style="margin-top:6px">
+                <button class="btn primary" onclick="doComment(${p.id})"><i class="ti ti-send" aria-hidden="true"></i> Post comment</button>
+              </div>
+            </div>
+          </div>
+        </div>`
+        :`<div style="text-align:center;padding:20px;background:var(--surf1);border-radius:var(--r);margin-top:16px">
+            <div style="font-size:14px;color:var(--ink2);margin-bottom:10px">Sign in to join the conversation</div>
+            <button class="btn primary" onclick="state.authTab='login';nav('auth')">Sign in</button>
+          </div>`}
+      </div>
+
+      <div>
+        <div class="sidebar-card">
+          <div class="sc-title">About the author</div>
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+            ${avatar(au,38)}
+            <div>
+              <div style="font-weight:500;font-size:14px">${au?.name}</div>
+              <div style="font-size:12px;color:var(--ink3)">Member since ${au?.joined}</div>
+            </div>
+          </div>
+          <div style="font-size:13px;color:var(--ink2);line-height:1.5">${au?.bio||'No bio yet.'}</div>
+        </div>
+        <div class="sidebar-card">
+          <div class="sc-title">More posts</div>
+          ${DB.posts.filter(q=>q.published&&q.id!==p.id).slice(0,3).map(q=>`
+            <div style="padding:8px 0;border-bottom:.5px solid var(--bd);cursor:pointer" onclick="nav('post',{postId:${q.id}})">
+              <div style="font-size:13px;font-weight:500;line-height:1.35;margin-bottom:3px">${q.title}</div>
+              <div style="font-size:11px;color:var(--ink3)">${q.cat}</div>
+            </div>`).join('')}
+          ${DB.posts.filter(q=>q.published&&q.id!==p.id).length===0?`<div style="font-size:13px;color:var(--ink3)">No other posts yet.</div>`:''}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderEditor(isEdit){
+  const fd=state.formData;
+  const fe=state.formErrors;
+  const title=isEdit?'Edit post':'New post';
+  return `<div class="page" style="max-width:700px">
+    <button class="back-btn" onclick="nav(${isEdit?`'post',{postId:${state.editId}}`:'\'home\''})"><i class="ti ti-arrow-left" aria-hidden="true"></i> ${isEdit?'Back to post':'Back'}</button>
+    <div style="font-size:20px;font-weight:500;margin-bottom:20px;letter-spacing:-.3px">${title}</div>
+    <div class="fg">
+      <label class="fl">Post title</label>
+      <input type="text" value="${fd.title}" placeholder="Write a compelling title…" oninput="state.formData.title=this.value">
+      ${fe.title?`<div class="ferr">${fe.title}</div>`:''}
+    </div>
+    <div class="fg">
+      <label class="fl">Category</label>
+      <select onchange="state.formData.cat=this.value">
+        ${CATS.map(c=>`<option ${fd.cat===c?'selected':''}>${c}</option>`).join('')}
+      </select>
+    </div>
+    <div class="fg">
+      <label class="fl">Body</label>
+      <div class="editor-wrap">
+        <div class="editor-tb">
+          <button class="tbbtn" title="Bold" onclick="insertMd('**','**')"><strong>B</strong></button>
+          <button class="tbbtn" title="Italic" onclick="insertMd('_','_')"><em>I</em></button>
+          <button class="tbbtn" title="Quote" onclick="insertMd('> ','')">❝</button>
+          <button class="tbbtn" title="Code" onclick="insertMd('\`','\`')">{ }</button>
+          <button class="tbbtn" title="Link" onclick="insertMd('[link text](','url)')">🔗</button>
+        </div>
+        <textarea id="body-ta" placeholder="Write your post here…" oninput="state.formData.body=this.value">${fd.body}</textarea>
+      </div>
+      ${fe.body?`<div class="ferr">${fe.body}</div>`:''}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:4px">
+      <button class="btn primary" onclick="${isEdit?`doEditPost(true)`:`doCreatePost(true)`}"><i class="ti ti-world" aria-hidden="true"></i> ${isEdit?'Update & publish':'Publish'}</button>
+      <button class="btn" onclick="${isEdit?`doEditPost(false)`:`doCreatePost(false)`}"><i class="ti ti-file" aria-hidden="true"></i> Save as draft</button>
+      <button class="btn ghost" onclick="nav(${isEdit?`'post',{postId:${state.editId}}`:'\'home\''})">Cancel</button>
+    </div>
+  </div>`;
+}
+
+function renderAuth(){
+  const fe=state.formErrors;
+  const isLogin=state.authTab==='login';
+  const ld=state.loginData;const rd=state.regData;
+  return `<div class="auth-wrap">
+    <div class="auth-card">
+      <div class="auth-title">Welcome to Inkblog</div>
+      <div class="auth-sub">${isLogin?'Sign in to write and comment.':'Create a free account.'}</div>
+      <div class="tab-row">
+        <button class="tabbt ${isLogin?'active':''}" onclick="state.authTab='login';state.formErrors={};render()">Sign in</button>
+        <button class="tabbt ${!isLogin?'active':''}" onclick="state.authTab='register';state.formErrors={};render()">Create account</button>
+      </div>
+      ${isLogin?`
+        ${fe.login?`<div class="form-err-box">${fe.login}</div>`:''}
+        <div class="fg">
+          <label class="fl">Email</label>
+          <input type="email" placeholder="you@example.com" value="${ld.email||''}" oninput="state.loginData.email=this.value">
+        </div>
+        <div class="fg">
+          <label class="fl">Password</label>
+          <input type="password" placeholder="Your password" value="${ld.pw||''}" oninput="state.loginData.pw=this.value" onkeydown="if(event.key==='Enter')doLogin()">
+        </div>
+        <button class="btn primary" style="width:100%;justify-content:center" onclick="doLogin()">Sign in</button>
+        <div style="margin-top:12px;font-size:12px;color:var(--ink3);text-align:center">
+          Demo: <code style="font-family:var(--mono);background:var(--surf0);padding:1px 5px;border-radius:4px">alice@example.com</code> / <code style="font-family:var(--mono);background:var(--surf0);padding:1px 5px;border-radius:4px">pass123</code>
+        </div>
+      `:`
+        <div class="fg">
+          <label class="fl">Full name</label>
+          <input type="text" placeholder="Jane Smith" value="${rd.name||''}" oninput="state.regData.name=this.value">
+          ${fe.name?`<div class="ferr">${fe.name}</div>`:''}
+        </div>
+        <div class="fg">
+          <label class="fl">Email</label>
+          <input type="email" placeholder="you@example.com" value="${rd.email||''}" oninput="state.regData.email=this.value">
+          ${fe.email?`<div class="ferr">${fe.email}</div>`:''}
+        </div>
+        <div class="fg">
+          <label class="fl">Password</label>
+          <input type="password" placeholder="At least 6 characters" oninput="state.regData.pw=this.value">
+          ${fe.pw?`<div class="ferr">${fe.pw}</div>`:''}
+        </div>
+        <div class="fg">
+          <label class="fl">Confirm password</label>
+          <input type="password" placeholder="Repeat your password" oninput="state.regData.pw2=this.value" onkeydown="if(event.key==='Enter')doRegister()">
+          ${fe.pw2?`<div class="ferr">${fe.pw2}</div>`:''}
+        </div>
+        <button class="btn primary" style="width:100%;justify-content:center" onclick="doRegister()">Create account</button>
+      `}
+    </div>
+  </div>`;
+}
+
+function renderProfile(){
+  const u=state.user;
+  if(!u) return `<div class="page"><div class="empty"><i class="ti ti-lock" aria-hidden="true"></i>Sign in to view your profile.</div></div>`;
+  const myPosts=DB.posts.filter(p=>p.authorId===u.id);
+  const myComments=DB.comments.filter(c=>c.authorId===u.id);
+  const totalLikes=myPosts.reduce((a,p)=>a+p.likes.length,0);
+  return `<div class="page">
+    <div class="profile-header">
+      ${avatar(u,52)}
+      <div>
+        <div class="ph-name">${u.name}</div>
+        <div class="ph-meta">@${u.username} &middot; ${u.email} &middot; Member since ${u.joined}</div>
+        ${u.role==='admin'?`<span class="badge" style="background:var(--acc-bg);color:var(--acc-t);margin-top:4px">Admin</span>`:''}
+      </div>
+    </div>
+    <div class="stat-row">
+      <div class="stat-tile"><div class="st-val">${myPosts.length}</div><div class="st-label">Posts</div></div>
+      <div class="stat-tile"><div class="st-val">${myComments.length}</div><div class="st-label">Comments</div></div>
+      <div class="stat-tile"><div class="st-val">${totalLikes}</div><div class="st-label">Likes received</div></div>
+    </div>
+    <div class="section-head">
+      <div class="section-title">Your posts</div>
+      <button class="btn sm primary" onclick="nav('new');state.formData={title:'',cat:'Technology',body:''};state.formErrors={};render()"><i class="ti ti-plus" aria-hidden="true"></i> New post</button>
+    </div>
+    ${myPosts.length===0?`<div class="empty" style="padding:24px 0"><i class="ti ti-pencil" aria-hidden="true"></i>You haven't written anything yet.</div>`:''}
+    ${myPosts.map(p=>`<div style="display:flex;align-items:center;gap:12px;padding:12px;background:var(--surf2);border:.5px solid var(--bd);border-radius:var(--r);margin-bottom:8px;cursor:pointer" onclick="nav('post',{postId:${p.id}})">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.title}</div>
+        <div style="font-size:12px;color:var(--ink3);margin-top:2px">${p.cat} &middot; ${timeAgo(p.date)} &middot; ${p.likes.length} likes</div>
+      </div>
+      <span class="badge ${p.published?'pub':'draft'}">${p.published?'Published':'Draft'}</span>
+      <button class="btn sm" onclick="event.stopPropagation();state.editId=${p.id};state.formData={title:'${p.title.replace(/'/g,"\\'")}',cat:'${p.cat}',body:\`${p.body.replace(/`/g,'\\`')}\`};state.formErrors={};nav('edit')"><i class="ti ti-edit" aria-hidden="true"></i></button>
+      <button class="btn sm danger" onclick="event.stopPropagation();if(confirm('Delete?'))deletePost(${p.id})"><i class="ti ti-trash" aria-hidden="true"></i></button>
+    </div>`).join('')}
+  </div>`;
+}
+
+// ── RENDER ──────────────────────────────────────────────────────────────────
+window.render=function(){
+  const views={home:renderHome,post:renderPost,new:()=>renderEditor(false),edit:()=>renderEditor(true),auth:renderAuth,profile:renderProfile};
+  const body=(views[state.view]||renderHome)();
+  const toastHtml=state.toast?`<div class="toast ${state.toast.type}" role="status" aria-live="polite">${state.toast.msg}</div>`:'';
+  document.getElementById('app').innerHTML=css+renderTopbar()+body+toastHtml;
+};
+
+window.insertMd=function(before,after){
+  const ta=document.getElementById('body-ta');
+  if(!ta)return;
+  const s=ta.selectionStart,e=ta.selectionEnd;
+  const sel=ta.value.slice(s,e)||'text';
+  const newVal=ta.value.slice(0,s)+before+sel+after+ta.value.slice(e);
+  state.formData.body=newVal;
+  ta.value=newVal;
+  ta.focus();
+  ta.setSelectionRange(s+before.length,s+before.length+sel.length);
+};
+
+render();
+</script>
